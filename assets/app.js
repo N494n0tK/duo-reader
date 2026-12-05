@@ -339,18 +339,21 @@
       }).join("") + "</div>";
     }
     html += sourcesHtml(n.sources);
+    var sentHtml = "";
     if (html) {
-      html = '<div class="nt-sent' + (ntSentOpen ? "" : " closed") + '">' +
-        '<button type="button" class="nt-fold" data-nt-fold aria-expanded="' + ntSentOpen + '"><span>文の解説</span><i class="nt-chev" aria-hidden="true"></i></button>' +
+      var openSent = state.current === "study" ? false : ntSentOpen;
+      sentHtml = '<div class="nt-sent' + (openSent ? "" : " closed") + '">' +
+        '<button type="button" class="nt-fold" data-nt-fold aria-expanded="' + openSent + '"><span>文の解説</span><i class="nt-chev" aria-hidden="true"></i></button>' +
         '<div class="nt-sent-panel"><div class="nt-sent-in">' + html + "</div></div></div>";
     }
+    var wordHtml = "";
     if (wordId) {
       var w = words.filter(function (x) { return x.id === wordId; })[0];
-      html += '<div class="nt-wordpane">' + (w ? wordCardHtml(w) : '<p class="note-msg">この単語の解説はまだありません。</p>') + "</div>";
+      wordHtml = '<div class="nt-wordpane">' + (w ? wordCardHtml(w) : '<p class="note-msg">この単語の解説はまだありません。</p>') + "</div>";
     } else if (words.length) {
-      html += '<p class="nt-hint">本文の単語をタップすると、その単語の解説が出ます</p>';
+      wordHtml = '<p class="nt-hint">本文の単語をタップすると、その単語の解説が出ます</p>';
     }
-    return '<div class="nt">' + html + "</div>";
+    return '<div class="nt">' + (state.current === "study" && wordId ? wordHtml + sentHtml : sentHtml + wordHtml) + "</div>";
   }
 
   function noteCard(sid, word) {
@@ -989,11 +992,13 @@
   }
   // puts the player on the page or takes it off, to match the setting (enter: it was just turned on, so it rises into view)
   function syncSayBar(enter) {
-    var art = $detail.querySelector(".detail"), old = $detail.querySelector(".say-bar:not(.leaving)"), on = sayBarOn && !!notesKey;
+    var art = $detail.querySelector(".detail"), old = $detail.querySelector(".say-bar:not(.leaving)");
+    var allow = state.current !== "study" || (studySession && studySession.revealed && studySession.pos < studySession.queue.length);
+    var on = sayBarOn && !!notesKey && allow;
     if (!art) return;
     art.classList.toggle("has-bar", on);
     if (on && !old) {
-      var dock = art.querySelector(".dock"), html = sayBarHtml(lastSid, enter);
+      var dock = art.querySelector(".dock, .study-dock"), html = sayBarHtml(lastSid, enter);
       if (dock) dock.insertAdjacentHTML("beforebegin", html); else art.insertAdjacentHTML("beforeend", html);
       showSayBar();
     } else if (!on && old) {
@@ -1150,6 +1155,7 @@
   var state = { tab: "words", q: "", pos: "", field: "", color: "", limit: PAGE, current: null };
 
   var $q = document.getElementById("q");
+  var $search = document.querySelector(".search");
   var $results = document.getElementById("results");
   var $detail = document.getElementById("detail");
   var $posFilter = document.getElementById("pos-filter");
@@ -1237,7 +1243,8 @@
   }
 
   // ---------- list rendering ----------
-  var TAB_NAMES = { words: "単語", sentences: "例文", terms: "ゲーム・技術の用語" };
+  var TAB_NAMES = { words: "単語", sentences: "例文", study: "学習", terms: "ゲーム・技術の用語" };
+  var quickStudyTarget = null;
 
   function colorMatch(s) {
     return !state.color || (state.color === "-" ? !colors[s.id] : colors[s.id] === state.color);
@@ -1261,26 +1268,61 @@
     $countSentences.textContent = found.sentences.length.toLocaleString();
     $countTerms.textContent = found.terms.length.toLocaleString();
 
+    if (state.tab === "study") {
+      quickStudyTarget = null;
+      renderStudySetup();
+      return;
+    }
+
     var html = "";
     var items = found[state.tab];
     var shown = items.slice(0, state.limit);
+    quickStudyTarget = null;
 
     if (!items.length) {
       html = '<p class="empty">' + (raw ? "「" + esc(raw) + "」に一致する" : "この色の") + TAB_NAMES[state.tab] + "はありません。";
       var other = $tabs.map(function (t) { return t.dataset.tab; })
-        .filter(function (tab) { return tab !== state.tab && found[tab].length; })[0];
+        .filter(function (tab) { return tab !== state.tab && found[tab] && found[tab].length; })[0];
       if (other) html += '<br><button class="more" data-switch="' + other + '">' + TAB_NAMES[other] + "で " + found[other].length + " 件見つかりました</button>";
       else if (state.tab === "words" ? state.pos : state.tab === "sentences" ? state.color : state.field) html += '<br><button class="more" data-clear-filter>絞り込みを外す</button>';
       html += "</p>";
     } else if (state.tab === "words") {
-      html = shown.map(function (w) {
+      if (raw || state.pos) {
+        var posNm = state.pos ? (POS_FILTERS.filter(function (f) { return f.key === state.pos; })[0] || {}).label || "" : "";
+        var wLabel = range ? "単語 #" + range[0] + "〜#" + range[1] + (posNm ? " · " + posNm : "")
+          : raw ? "検索「" + raw + "」" + (posNm ? " · " + posNm : "") : posNm + "の単語";
+        quickStudyTarget = range && !state.pos
+          ? { kind: "range", scope: "words", from: range[0], to: range[1] }
+          : { kind: "custom", label: wLabel, wids: items.map(function (w) { return w.id; }) };
+        html += '<button type="button" class="st-quick" data-st-quick>' +
+          '<span class="st-quick-ic">' + ICON.cards + '</span>' +
+          '<span class="st-quick-txt">この ' + items.length.toLocaleString() + ' 語で単語カード学習<small>' + esc(wLabel) + "</small></span>" +
+          '<span class="st-quick-go">' + ICON.next + "</span></button>";
+      }
+      html += shown.map(function (w) {
         return '<button class="row" role="listitem" data-href="#/w/' + w.id + '"' + colorAttrs("w" + w.id) + (state.current === "w" + w.id ? ' aria-current="true"' : "") + ">" +
           '<span class="row-num">' + w.id + "</span>" +
           '<span class="row-head"><span class="row-word en">' + markQuery(w.word, raw) + '</span><span class="row-pos">' + esc(posLabel(w.pos)) + "</span></span>" +
           '<span class="row-sub ja">' + markQuery(w.meaning, raw) + "</span></button>";
       }).join("");
     } else if (state.tab === "sentences") {
-      html = shown.map(function (s) {
+      if (raw || state.color) {
+        var sWids = [];
+        items.forEach(function (s) { (wordsBySid[s.id] || []).forEach(function (w) { sWids.push(w.id); }); });
+        if (sWids.length) {
+          var cNm = state.color === "-" ? "色なし" : (COLORS.filter(function (c) { return c[0] === state.color; })[0] || [])[1] || "";
+          var sLabel = range ? "例文 #" + range[0] + "〜#" + range[1] + (cNm ? " · " + cNm : "")
+            : raw ? "検索「" + raw + "」の例文" + (cNm ? " · " + cNm : "") : (cNm ? cNm + "の例文 " : "例文 ") + items.length + " 文";
+          quickStudyTarget = range && !state.color
+            ? { kind: "range", scope: "sentences", from: range[0], to: range[1] }
+            : { kind: "custom", label: sLabel, wids: sWids };
+          html += '<button type="button" class="st-quick" data-st-quick>' +
+            '<span class="st-quick-ic">' + ICON.cards + '</span>' +
+            '<span class="st-quick-txt">この ' + items.length.toLocaleString() + ' 例文の単語（' + sWids.length.toLocaleString() + ' 語）で学習<small>' + esc(sLabel) + "</small></span>" +
+            '<span class="st-quick-go">' + ICON.next + "</span></button>";
+        }
+      }
+      html += shown.map(function (s) {
         return '<button class="row" role="listitem" data-href="#/s/' + s.id + '"' + colorAttrs(s.id) + (state.current === "s" + s.id ? ' aria-current="true"' : "") + ">" +
           '<span class="row-num">' + pad3(s.id) + "</span>" +
           '<span class="row-sentence en">' + markQuery(s.en, raw) + "</span>" +
@@ -1314,6 +1356,8 @@
   }
 
   function renderFilter() {
+    if (state.tab === "study") { $posFilter.hidden = true; return; }
+    $posFilter.hidden = false;
     if (state.tab === "sentences") {
       var count = { r: 0, y: 0, g: 0 };
       Object.keys(colors).forEach(function (id) { if (count[colors[id]] >= 0 && SENTENCES[id - 1]) count[colors[id]]++; });
@@ -1341,8 +1385,10 @@
       t.setAttribute("aria-selected", String(t.dataset.tab === tab));
       if (t.dataset.tab === tab) $tabBar.style.setProperty("--k", k);
     });
+    if ($search) $search.hidden = tab === "study";
     renderFilter();
     renderListAnimated();
+    syncHeadHeight();
     $results.scrollTop = 0;
   }
 
@@ -1361,7 +1407,11 @@
     play: '<svg class="pp-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.2 5.3c0-.8.9-1.3 1.6-.9l10 6.7c.6.4.6 1.3 0 1.8l-10 6.7c-.7.4-1.6-.1-1.6-.9z"/></svg>',
     pause: '<svg class="pp-pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="4.8" width="4" height="14.4" rx="1.4"/><rect x="13.5" y="4.8" width="4" height="14.4" rx="1.4"/></svg>',
     say: '<svg viewBox="0 0 24 24"><path class="spk" d="M4.5 9.5h3l4.5-4v13l-4.5-4h-3z"/><path class="w1" d="M15.5 9.2a4 4 0 0 1 0 5.6"/><path class="w2" d="M18.2 6.6a7.6 7.6 0 0 1 0 10.8"/></svg>',
-    clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.8V12l2.8 1.8"/></svg>'
+    clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.8V12l2.8 1.8"/></svg>',
+    cards: '<svg viewBox="0 0 24 24"><rect x="4" y="6.5" width="13.5" height="13" rx="2.8"/><path d="M8.5 6.5V5.2A2.2 2.2 0 0 1 10.7 3h7.1A2.2 2.2 0 0 1 20 5.2v9.1a2.2 2.2 0 0 1-2.2 2.2h-.3"/></svg>',
+    bulb: '<svg viewBox="0 0 24 24"><path d="M9.2 18h5.6M10 21h4M12 3.5a5.8 5.8 0 0 0-3.5 10.4c.7.6 1 1.3 1 2.1h5c0-.8.3-1.5 1-2.1A5.8 5.8 0 0 0 12 3.5Z"/></svg>',
+    undo: '<svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>',
+    flip: '<svg viewBox="0 0 24 24"><path d="M7 10h13l-3.5-3.5M17 14H4l3.5 3.5"/></svg>'
   };
 
   // the color swatches: three colors and "no color"
@@ -1707,11 +1757,696 @@
     $detail.scrollTop = 0;
   }
 
+  // ---------- study mode (flashcards & cloze, built directly on top of the dictionary) ----------
+  var MAX_SID = SENTENCES.length;
+  var MAX_WID = WORDS.reduce(function (m, w) { return Math.max(m, +w.id || 0); }, 0) || WORDS.length;
+  var ST_MODES = [
+    ["en2ja", "英 → 日", "英語を見て意味を答える。答え合わせで例文と解説をすぐ確認"],
+    ["ja2en", "日 → 英", "日本語から英語を思い出す。頭文字・例文ヒント付き"],
+    ["cloze", "文脈", "例文の中で単語だけ隠して出題。上の見出し語も隠れます"]
+  ];
+  var ST_SCOPES = [["sentences", "例文番号"], ["words", "単語番号"]];
+  var ST_ORDERS = [["shuffle", "シャッフル"], ["seq", "番号順"]];
+  var ST_TINTS = [["n", "色なし"], ["r", "赤"], ["y", "黄"], ["g", "緑"]];
+  var RATE_TO_COLOR = { again: "r", hard: "y", good: "g" };
+  var RATE_LABELS = { again: "もう一度", hard: "あやしい", good: "覚えた" };
+
+  var studyCfg = (function () {
+    var s = loadJson("duo.studyCfg", {});
+    return {
+      mode: ST_MODES.some(function (x) { return x[0] === s.mode; }) ? s.mode : "en2ja",
+      scope: s.scope === "words" ? "words" : "sentences",
+      sFrom: s.sFrom >= 1 && s.sFrom <= MAX_SID ? Math.round(s.sFrom) : 1,
+      sTo: s.sTo >= 1 && s.sTo <= MAX_SID ? Math.round(s.sTo) : Math.min(50, MAX_SID),
+      wFrom: s.wFrom >= 1 && s.wFrom <= MAX_WID ? Math.round(s.wFrom) : 1,
+      wTo: s.wTo >= 1 && s.wTo <= MAX_WID ? Math.round(s.wTo) : Math.min(100, MAX_WID),
+      colors: Array.isArray(s.colors) && s.colors.length ? s.colors.filter(function (c) { return ["n", "r", "y", "g"].indexOf(c) > -1; }) : ["n", "r", "y", "g"],
+      pos: typeof s.pos === "string" ? s.pos : "",
+      order: s.order === "seq" ? "seq" : "shuffle",
+      syncColor: s.syncColor !== false,
+      hideClozeJa: !!s.hideClozeJa
+    };
+  })();
+  if (!studyCfg.colors.length) studyCfg.colors = ["n", "r", "y", "g"];
+  function saveStudyCfg() { save("duo.studyCfg", JSON.stringify(studyCfg)); }
+
+  var studyCustom = null; // optional { label, wids } when launched from a filtered word/sentence list
+  var studyReturn = false; // true when the learner jumped to a word page from inside #/study
+  var studyPeekEl = null;
+
+  var studySession = (function () {
+    var s = loadJson("duo.studySession", null);
+    if (!s || !Array.isArray(s.queue) || !Array.isArray(s.wids)) return null;
+    s.wids = s.wids.filter(function (id) { return !!wordById[id]; });
+    s.queue = s.queue.filter(function (id) { return !!wordById[id]; });
+    if (!s.wids.length || !s.queue.length) return null;
+    if (!ST_MODES.some(function (x) { return x[0] === s.mode; })) s.mode = "en2ja";
+    s.pos = Math.max(0, Math.min(s.queue.length, +s.pos || 0));
+    s.revealed = !!s.revealed;
+    s.hintStep = +s.hintStep || 0;
+    s.results = s.results && typeof s.results === "object" ? s.results : {};
+    s.first = s.first && typeof s.first === "object" ? s.first : {};
+    s.history = Array.isArray(s.history) ? s.history : [];
+    s.syncColor = s.syncColor !== false;
+    return s;
+  })();
+  function saveStudySession() {
+    if (!studySession) { try { localStorage.removeItem("duo.studySession"); } catch (e) {} return; }
+    studySession.updatedAt = Date.now();
+    save("duo.studySession", JSON.stringify(studySession));
+  }
+
+  function studyModeLabel(mode) {
+    var hit = ST_MODES.filter(function (x) { return x[0] === mode; })[0];
+    return hit ? hit[1] : "英 → 日";
+  }
+  function studyModeDesc(mode) {
+    var hit = ST_MODES.filter(function (x) { return x[0] === mode; })[0];
+    return hit ? hit[2] : "";
+  }
+  function studyPosMatch(w, pos) {
+    if (!pos) return true;
+    if (pos === "*") return !w._parts.some(function (p) { return MAIN_POS.indexOf(p) > -1; });
+    return w._parts.indexOf(pos) > -1;
+  }
+  function studyPool() {
+    var base = [], label = "";
+    if (studyCustom && studyCustom.wids.length) {
+      var seen = {};
+      studyCustom.wids.forEach(function (id) { if (wordById[id] && !seen[id]) { seen[id] = true; base.push(wordById[id]); } });
+      label = studyCustom.label;
+    } else if (studyCfg.scope === "sentences") {
+      var sf = Math.round(+studyCfg.sFrom), st = Math.round(+studyCfg.sTo);
+      if (!(sf >= 1 && st <= MAX_SID && sf <= st)) {
+        return { ok: false, err: "例文番号は 1〜" + MAX_SID + " で、左を右以下にしてください", words: [], counts: { n: 0, r: 0, y: 0, g: 0 }, sentCount: 0, label: "" };
+      }
+      base = WORDS.filter(function (w) { return w.sid >= sf && w.sid <= st; });
+      label = sf === 1 && st === MAX_SID ? "全例文" : "例文 #" + sf + "–#" + st;
+    } else {
+      var wf = Math.round(+studyCfg.wFrom), wt = Math.round(+studyCfg.wTo);
+      if (!(wf >= 1 && wt <= MAX_WID && wf <= wt)) {
+        return { ok: false, err: "単語番号は 1〜" + MAX_WID + " で、左を右以下にしてください", words: [], counts: { n: 0, r: 0, y: 0, g: 0 }, sentCount: 0, label: "" };
+      }
+      base = WORDS.filter(function (w) { return +w.id >= wf && +w.id <= wt; });
+      label = wf === 1 && wt === MAX_WID ? "全単語" : "単語 #" + wf + "–#" + wt;
+    }
+    base = base.filter(function (w) { return studyPosMatch(w, studyCfg.pos); });
+    var counts = { n: 0, r: 0, y: 0, g: 0 };
+    base.forEach(function (w) { var c = colorOf("w" + w.id) || "n"; counts[c]++; });
+    var picked = base.filter(function (w) { return studyCfg.colors.indexOf(colorOf("w" + w.id) || "n") > -1; });
+    var sids = {};
+    picked.forEach(function (w) { sids[w.sid] = true; });
+    if (!picked.length) {
+      return { ok: false, err: "この条件に一致する単語がありません", words: [], counts: counts, sentCount: 0, label: label };
+    }
+    return { ok: true, err: "", words: picked, counts: counts, sentCount: Object.keys(sids).length, label: label };
+  }
+
+  function shuffleIds(arr) {
+    var a = arr.slice();
+    for (var i = a.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var tmp = a[i]; a[i] = a[j]; a[j] = tmp;
+    }
+    return a;
+  }
+
+  function studyPresetsHtml() {
+    var isS = studyCfg.scope === "sentences";
+    var max = isS ? MAX_SID : MAX_WID;
+    var curF = isS ? studyCfg.sFrom : studyCfg.wFrom;
+    var curT = isS ? studyCfg.sTo : studyCfg.wTo;
+    var step = isS ? 50 : 100;
+    var list = [{ f: 1, t: max, label: "すべて" }];
+    if (lastSid) {
+      var anchor = isS ? lastSid : (wordsBySid[lastSid] && wordsBySid[lastSid][0] ? +wordsBySid[lastSid][0].id : 1);
+      var span = isS ? 20 : 50;
+      var af = Math.max(1, Math.floor((anchor - 1) / span) * span + 1);
+      var at = Math.min(max, af + span - 1);
+      list.push({ f: af, t: at, label: "今の辺り (" + af + "–" + at + ")" });
+    }
+    for (var start = 1; start <= max; start += step) {
+      var end = Math.min(max, start + step - 1);
+      if (start === 1 && end === max) continue;
+      list.push({ f: start, t: end, label: start + "–" + end });
+    }
+    return list.map(function (p) {
+      return '<button type="button" class="st-preset" data-st-preset="' + p.f + "-" + p.t + '" aria-pressed="' + (!studyCustom && curF === p.f && curT === p.t) + '">' + esc(p.label) + "</button>";
+    }).join("");
+  }
+
+  function resumeCardHtml() {
+    if (!studySession || studySession.pos >= studySession.queue.length) return "";
+    var done = Object.keys(studySession.results).length;
+    var total = studySession.wids.length;
+    var frac = studySession.queue.length ? studySession.pos / studySession.queue.length : 0;
+    return '<div class="st-box st-resume">' +
+      '<div class="st-resume-head"><span class="st-resume-tag">前回の続き</span>' +
+        '<button type="button" class="st-resume-del" data-st-discard aria-label="前回の続きを消す">' + ICON.close + "</button></div>" +
+      '<p class="st-resume-meta">' + esc(studySession.label) + " · " + esc(studyModeLabel(studySession.mode)) +
+        "<small>" + (studySession.pos + 1) + " / " + studySession.queue.length + " 枚目（" + done + " / " + total + " 語 回答済み）</small></p>" +
+      '<div class="st-resume-bar"><i style="--sp:' + frac.toFixed(4) + '"></i></div>' +
+      '<button type="button" class="st-resume-btn" data-st-resume>' + ICON.cards + "続きから再開</button>" +
+    "</div>";
+  }
+
+  function renderStudySetup() {
+    var pool = studyPool();
+    var isS = studyCfg.scope === "sentences";
+    var fromVal = isS ? studyCfg.sFrom : studyCfg.wFrom;
+    var toVal = isS ? studyCfg.sTo : studyCfg.wTo;
+    var maxVal = isS ? MAX_SID : MAX_WID;
+    var modeIdx = ST_MODES.findIndex(function (x) { return x[0] === studyCfg.mode; });
+    var scopeIdx = isS ? 0 : 1;
+    var orderIdx = studyCfg.order === "shuffle" ? 0 : 1;
+    var hasWeakColors = (pool.counts.r + pool.counts.y) > 0;
+    var onlyWeak = studyCfg.colors.length === 2 && studyCfg.colors.indexOf("r") > -1 && studyCfg.colors.indexOf("y") > -1;
+    var html = '<div class="st-setup">' + resumeCardHtml() +
+      '<div class="st-box">' +
+        '<div class="st-label-row"><span class="st-label">出題形式</span></div>' +
+        '<div class="st-seg" data-st-seg="mode" role="radiogroup" aria-label="出題形式" style="--n:3;--k:' + modeIdx + '"><span class="st-thumb" aria-hidden="true"></span>' +
+          ST_MODES.map(function (m) {
+            return '<button type="button" role="radio" data-st-mode="' + m[0] + '" aria-checked="' + (studyCfg.mode === m[0]) + '">' + m[1] + "</button>";
+          }).join("") +
+        "</div>" +
+        '<p class="st-desc" data-st-mode-desc>' + esc(studyModeDesc(studyCfg.mode)) + "</p>" +
+      "</div>" +
+      '<div class="st-box">' +
+        '<div class="st-label-row"><span class="st-label">範囲指定</span></div>' +
+        (studyCustom
+          ? '<div class="st-custom-bar"><span><b>' + esc(studyCustom.label) + "</b><small>" + studyCustom.wids.length.toLocaleString() + " 語を絞り込み中</small></span>" +
+              '<button type="button" data-st-custom-clear aria-label="範囲指定に戻す">' + ICON.close + "</button></div>"
+          : '<div class="st-seg" data-st-seg="scope" role="radiogroup" aria-label="範囲の単位" style="--n:2;--k:' + scopeIdx + '"><span class="st-thumb" aria-hidden="true"></span>' +
+              ST_SCOPES.map(function (sc) {
+                return '<button type="button" role="radio" data-st-scope="' + sc[0] + '" aria-checked="' + (studyCfg.scope === sc[0]) + '">' + sc[1] + "</button>";
+              }).join("") +
+            "</div>" +
+            '<div class="st-range-row">' +
+              '<input class="st-num" type="number" inputmode="numeric" min="1" max="' + maxVal + '" data-st-range="from" aria-label="開始番号" value="' + fromVal + '">' +
+              '<span class="st-tilde">〜</span>' +
+              '<input class="st-num" type="number" inputmode="numeric" min="1" max="' + maxVal + '" data-st-range="to" aria-label="終了番号" value="' + toVal + '">' +
+            "</div>" +
+            '<div class="st-presets" data-st-presets>' + studyPresetsHtml() + "</div>") +
+      "</div>" +
+      '<div class="st-box">' +
+        '<div class="st-label-row"><span class="st-label">単語の色</span>' +
+          (hasWeakColors
+            ? '<button type="button" class="st-mini-link" data-st-color-quick="' + (onlyWeak ? "all" : "weak") + '">' + (onlyWeak ? "すべて選択" : "赤・黄のみ") + "</button>"
+            : studyCfg.colors.length < 4 ? '<button type="button" class="st-mini-link" data-st-color-quick="all">すべて選択</button>' : "") +
+        "</div>" +
+        '<div class="st-colors" role="group" aria-label="出題する単語の色">' +
+          ST_TINTS.map(function (c) {
+            return '<button type="button" class="st-color" data-st-color="' + c[0] + '"' + (c[0] !== "n" ? ' data-color="' + c[0] + '"' : "") +
+              ' aria-pressed="' + (studyCfg.colors.indexOf(c[0]) > -1) + '"><i class="cdot" aria-hidden="true"></i>' + c[1] + " <small>" + pool.counts[c[0]] + "</small></button>";
+          }).join("") +
+        "</div>" +
+        '<div class="st-label-row"><span class="st-label">品詞</span></div>' +
+        '<div class="st-presets st-pos">' +
+          POS_FILTERS.map(function (f) {
+            return '<button type="button" class="st-preset" data-st-pos="' + esc(f.key) + '" aria-pressed="' + (studyCfg.pos === f.key) + '">' + esc(f.label) + "</button>";
+          }).join("") +
+        "</div>" +
+        '<div class="st-label-row"><span class="st-label">出題順</span></div>' +
+        '<div class="st-seg" data-st-seg="order" role="radiogroup" aria-label="出題順" style="--n:2;--k:' + orderIdx + '"><span class="st-thumb" aria-hidden="true"></span>' +
+          ST_ORDERS.map(function (o) {
+            return '<button type="button" role="radio" data-st-order="' + o[0] + '" aria-checked="' + (studyCfg.order === o[0]) + '">' + o[1] + "</button>";
+          }).join("") +
+        "</div>" +
+        '<button type="button" class="st-toggle" data-st-sync aria-pressed="' + studyCfg.syncColor + '">' +
+          '<span>判定を単語の色に反映<small>もう一度＝赤 ／ あやしい＝黄 ／ 覚えた＝緑</small></span>' +
+          '<i class="st-switch" aria-hidden="true"></i></button>' +
+      "</div>" +
+      '<div class="st-go-wrap">' +
+        '<p class="st-count-line' + (pool.ok ? "" : " error") + '" data-st-count>' +
+          (pool.ok ? "対象 " + pool.words.length.toLocaleString() + " 語 · 例文 " + pool.sentCount.toLocaleString() + " 文" : esc(pool.err)) + "</p>" +
+        '<button type="button" class="st-start" data-st-start' + (pool.ok ? "" : " disabled") + ">" + ICON.cards + "学習を始める</button>" +
+      "</div>" +
+    "</div>";
+    $results.innerHTML = html;
+  }
+
+  function updateStudySetupLive() {
+    if (state.tab !== "study") return;
+    var root = $results.querySelector(".st-setup");
+    if (!root) return;
+    var pool = studyPool();
+    ST_TINTS.forEach(function (c) {
+      var b = root.querySelector('[data-st-color="' + c[0] + '"]');
+      if (b) {
+        b.setAttribute("aria-pressed", String(studyCfg.colors.indexOf(c[0]) > -1));
+        var sm = b.querySelector("small");
+        if (sm) sm.textContent = pool.counts[c[0]];
+      }
+    });
+    var presets = root.querySelector("[data-st-presets]");
+    if (presets) presets.innerHTML = studyPresetsHtml();
+    var cnt = root.querySelector("[data-st-count]");
+    if (cnt) {
+      cnt.className = "st-count-line" + (pool.ok ? "" : " error");
+      cnt.textContent = pool.ok ? "対象 " + pool.words.length.toLocaleString() + " 語 · 例文 " + pool.sentCount.toLocaleString() + " 文" : pool.err;
+    }
+    var btn = root.querySelector("[data-st-start]");
+    if (btn) btn.disabled = !pool.ok;
+  }
+
+  function startStudySession(wids, mode, label) {
+    if (!wids || !wids.length) return;
+    var orderIds = studyCfg.order === "shuffle" ? shuffleIds(wids) : wids.slice();
+    studySession = {
+      mode: mode,
+      label: label,
+      wids: wids.slice(),
+      queue: orderIds,
+      pos: 0,
+      revealed: false,
+      hintStep: 0,
+      results: {},
+      first: {},
+      history: [],
+      syncColor: studyCfg.syncColor,
+      updatedAt: Date.now()
+    };
+    saveStudySession();
+    studyReturn = false;
+    if (state.tab === "study") renderStudySetup();
+    go("#/study");
+  }
+
+  // pre-warm duo-notes cache while the learner thinks on the question card, so reveal shows explanations instantly
+  function prefetchStudyNotes(sid, nextSid) {
+    if (!notesKey) return;
+    [sid, nextSid].forEach(function (id, idx) {
+      if (!id || notes[id]) return;
+      readNote(id).then(function () {
+        if (idx === 0 && !notesChecked[id]) {
+          fetchNote(id).then(function () { notesChecked[id] = true; }, function () {});
+        }
+      });
+    });
+  }
+
+  function maskAlphaWord(tok) {
+    if (tok.length <= 1) return "·";
+    return tok.charAt(0) + new Array(tok.length).join("·");
+  }
+  function maskPhraseInitials(raw) {
+    return String(raw || "").replace(/[A-Za-z][A-Za-z'’\-]*/g, function (m) {
+      return m.split("-").map(maskAlphaWord).join("-");
+    });
+  }
+  // for 日→英 & 文脈 hints: keep A/B/～/do/[optional] readable, mask the English letters to first letter + dots
+  var HINT_KEEP = /^(A|B|C|do|doing|done|one's|oneself)$/i;
+  function hintMaskWord(text) {
+    return String(text || "").replace(/\[[^\]]*\]|\([^)]*\)|[A-Za-z][A-Za-z'’\-]*/g, function (m) {
+      if (m.charAt(0) === "[" || m.charAt(0) === "(") return m;
+      if (HINT_KEEP.test(m)) return m;
+      return m.split("-").map(maskAlphaWord).join("-");
+    });
+  }
+
+  function renderClozeSentenceHtml(sid, word, showInit) {
+    var s = SENTENCES[sid - 1];
+    var owner = sentenceMarks(sid);
+    var out = "", i = 0, found = false;
+    while (i < s.en.length) {
+      var hit = owner[i] === word.id, j = i;
+      while (j < s.en.length && (owner[j] === word.id) === hit) j++;
+      var raw = s.en.slice(i, j);
+      if (hit) {
+        found = true;
+        var inner = showInit ? maskPhraseInitials(raw) : raw;
+        out += '<span class="cloze-blank' + (showInit ? " show-init" : "") + '" aria-label="隠された単語"><span class="cloze-text">' + esc(inner) + "</span></span>";
+      } else {
+        out += esc(raw);
+      }
+      i = j;
+    }
+    return { html: out, found: found };
+  }
+
+  function currentStudyWordId() {
+    if (!studySession || studySession.pos >= studySession.queue.length) return "";
+    return studySession.queue[studySession.pos] || "";
+  }
+
+  function renderStudy(dir) {
+    if (!studySession || !studySession.queue.length) {
+      setTab("study");
+      go("#/");
+      return;
+    }
+    if (studySession.pos >= studySession.queue.length) {
+      renderStudyDone();
+      return;
+    }
+    var wid = studySession.queue[studySession.pos];
+    var word = wordById[wid];
+    if (!word) { studySession.pos++; renderStudy(dir); return; }
+    var sid = word.sid, s = SENTENCES[sid - 1];
+    var rev = !!studySession.revealed;
+    var mode = studySession.mode;
+    var key = "w" + word.id;
+    var retryExtra = Math.max(0, studySession.queue.length - studySession.wids.length);
+    var frac = (studySession.pos + (rev ? 1 : 0)) / studySession.queue.length;
+    var prevRate = studySession.results[wid] || "";
+
+    if (playing && playing.sid !== sid) sayStop();
+    lastSid = sid;
+    curKey = key;
+
+    var cls = "detail study-detail" + (rev ? " st-rev" : dir ? " " + dir : "");
+    var html = '<article class="' + cls + '">';
+
+    // Top bar: Back + Liquid Glass Progress Pill + Word Color Drop
+    html += '<div class="detail-top">' +
+      '<button class="nav-btn back" data-back title="学習設定に戻る"><span class="sr">学習設定に戻る</span>' + ICON.back + "</button>" +
+      '<div class="st-prog">' +
+        '<span class="st-mode-tag">' + esc(studyModeLabel(mode)) + "</span>" +
+        '<span class="st-bar"><i class="st-bar-fill" style="--sp:' + frac.toFixed(4) + '"></i></span>' +
+        '<span class="st-prog-num">' + (studySession.pos + 1) + " / " + studySession.queue.length + "</span>" +
+        (retryExtra ? '<span class="st-retry-badge" title="再出題中">+' + retryExtra + "</span>" : "") +
+      "</div>" +
+      '<div class="tint"' + (colorOf(key) ? ' data-color="' + colorOf(key) + '"' : "") + '><div class="tint-cap">' +
+        '<button class="tint-btn" type="button" data-tint-open aria-label="この単語の色">' + ICON.drop + "</button>" +
+        '<div class="tint-panel"><div class="tint-list"><div class="tint-sws" role="radiogroup" aria-label="この単語の色">' + swatches(colorOf(key)) + "</div></div></div>" +
+      "</div></div>" +
+    "</div>";
+
+    // Main Liquid Glass Flashcard
+    var hintLabel = mode === "en2ja" ? (studySession.hintStep ? "例文ヒント ON" : "例文ヒント")
+      : mode === "ja2en" ? (studySession.hintStep === 0 ? "ヒント" : studySession.hintStep === 1 ? "例文ヒントも見る" : "ヒント表示中")
+      : (studySession.hintStep === 0 ? "頭文字ヒント" : studySession.hintStep === 1 ? "意味も見る" : "ヒント表示中");
+
+    html += '<section class="study-card"' + colorAttrs(key) + (rev ? "" : ' data-tap-reveal="1"') + ' aria-label="単語カード">';
+    html += '<div class="card-head"><span class="card-num">#' + esc(word.id) + '</span><span class="pos-tag">' + esc(posLabel(word.pos)) + "</span>";
+    if (!rev) {
+      html += '<button type="button" class="st-hint-btn" data-st-hint aria-pressed="' + (studySession.hintStep > 0) + '">' + ICON.bulb + esc(hintLabel) + "</button>";
+    } else if (prevRate) {
+      html += '<span class="st-status-pill" data-rate="' + prevRate + '">前回：' + esc(RATE_LABELS[prevRate]) + "</span>";
+    }
+    html += "</div>";
+
+    html += '<div class="st-prompt">';
+    if (mode === "en2ja") {
+      html += '<h1 class="st-q-word" lang="en"><span>' + headwordHtml(word) + "</span></h1>";
+      if (LX.words[word.id] && LX.words[word.id].ipa) {
+        html += '<p class="ipa"><span lang="en">' + esc(LX.words[word.id].ipa) + '</span><span class="ipa-src">米音 · ' + IPA_SRC[LX.words[word.id].ipaSrc] + "</span></p>";
+      }
+      if (!rev && studySession.hintStep > 0) {
+        html += '<div class="st-hint-box"><p class="st-hint-sent" lang="en">' + renderSentenceHtml(sid, word.id) + "</p></div>";
+      }
+    } else if (mode === "ja2en") {
+      html += '<p class="st-q-meaning">' + meaningHtml(word) + "</p>";
+      if (!rev && studySession.hintStep > 0) {
+        var czH = studySession.hintStep >= 2 ? renderClozeSentenceHtml(sid, word, false) : null;
+        html += '<div class="st-hint-box"><p class="st-hint-mask" lang="en">' + esc(hintMaskWord(word.word)) + "</p>" +
+          (czH ? '<p class="st-hint-sent" lang="en">' + czH.html + '</p><p class="st-hint-ja">' + esc(s.ja) + "</p>" : "") + "</div>";
+      }
+    } else {
+      // Cloze (文脈): before reveal, the headword above is veiled; after reveal, full headword + IPA + meaning
+      if (!rev) {
+        html += '<div class="st-veil-wrap"><span class="st-veil-word" lang="en">' + esc(studySession.hintStep >= 1 ? hintMaskWord(word.word) : "？ ？ ？") + "</span>" +
+          '<span class="st-veil-sub">下の例文に入る単語を思い浮かべてタップ</span></div>';
+        if (studySession.hintStep >= 2) {
+          html += '<div class="st-hint-box"><p class="st-hint-ja">意味：' + meaningHtml(word) + "</p></div>";
+        }
+      } else {
+        html += '<h1 class="st-q-word" lang="en"><span>' + headwordHtml(word) + "</span></h1>";
+        if (LX.words[word.id] && LX.words[word.id].ipa) {
+          html += '<p class="ipa"><span lang="en">' + esc(LX.words[word.id].ipa) + '</span><span class="ipa-src">米音 · ' + IPA_SRC[LX.words[word.id].ipaSrc] + "</span></p>";
+        }
+      }
+    }
+    html += "</div>";
+
+    if (!rev) {
+      html += '<p class="st-cue">カードをタップして答え合わせ <kbd>Space</kbd></p>';
+    } else {
+      html += '<div class="st-answer">';
+      if (mode === "ja2en") {
+        html += '<span class="st-ans-label">英語</span><h1 class="st-ans-word" lang="en">' + headwordHtml(word) + "</h1>" +
+          (LX.words[word.id] && LX.words[word.id].ipa
+            ? '<p class="ipa"><span lang="en">' + esc(LX.words[word.id].ipa) + '</span><span class="ipa-src">米音 · ' + IPA_SRC[LX.words[word.id].ipaSrc] + "</span></p>"
+            : "");
+      } else {
+        html += '<span class="st-ans-label">意味</span><p class="st-ans-meaning">' + meaningHtml(word) + "</p>";
+      }
+      html += "</div>";
+    }
+    html += "</section>";
+
+    // Cloze mode before reveal: the actual DUO sentence sits right below with ONLY this word masked
+    if (mode === "cloze" && !rev) {
+      var cz = renderClozeSentenceHtml(sid, word, studySession.hintStep >= 1);
+      html += '<section class="sentence-card st-cloze-card' + (studyCfg.hideClozeJa ? " hide-cloze-ja" : "") + '" data-tap-reveal="1" aria-label="例文の穴埋め">' +
+        '<div class="card-head"><span class="card-num">#' + pad3(sid) + '</span><span class="card-of">/ ' + SENTENCES.length + "</span>" +
+          '<button type="button" class="st-cloze-ja-btn" data-st-cloze-ja aria-pressed="' + studyCfg.hideClozeJa + '">和訳を隠す</button></div>' +
+        '<p class="sentence-en" lang="en">' + cz.html + "</p>" +
+        '<p class="sentence-ja">' + esc(s.ja) + "</p></section>";
+    }
+
+    // After answer check: IMMEDIATELY underneath, the full DUO example sentence + rich duo-notes explanation!
+    if (rev) {
+      html += '<div class="st-under">';
+      html += '<section class="sentence-card" data-sid="' + sid + '" aria-label="例文 ' + sid + '">' +
+        '<div class="card-head"><span class="card-num">#' + pad3(sid) + '</span><span class="card-of">/ ' + SENTENCES.length + "</span>" +
+          '<button type="button" class="syn-btn" data-syn hidden aria-pressed="' + synOn + '" title="文型の色分け"><i class="syn-dots" aria-hidden="true"><b data-r="S"></b><b data-r="V"></b><b data-r="O"></b></i>文型</button>' +
+          (notesKey ? '<button type="button" class="say-btn" data-say aria-pressed="false" aria-label="この例文の音声">' + ICON.say + "</button>" : "") +
+        "</div>" +
+        '<p class="sentence-en" lang="en">' + renderSentenceHtml(sid, word.id) + "</p>" +
+        '<p class="sentence-ja">' + esc(s.ja) + '</p><p class="say-msg" role="status"></p></section>';
+
+      html += noteCard(sid, word);
+
+      var related = termsByWord[word.id] || [];
+      if (related.length) {
+        html += '<h2 class="section-title">ゲーム・技術ではこう使う ' + related.length + "</h2>";
+        html += '<div class="word-list term-links">' + related.map(termItem).join("") + "</div>";
+      }
+      html += "</div>";
+    }
+
+    // Floating Liquid Glass Study Dock
+    html += '<nav class="study-dock" aria-label="学習操作">';
+    if (studySession.history.length) {
+      html += '<button type="button" class="st-undo" data-st-undo title="前のカードに戻る（←）" aria-label="前のカードに戻る">' + ICON.undo + "</button>";
+    }
+    if (!rev) {
+      html += '<button type="button" class="st-reveal-btn" data-st-reveal>答えを見る</button>';
+    } else {
+      html += '<div class="st-rates">' +
+        '<button type="button" class="st-rate" data-st-rate="again"><b>もう一度</b><small>あとで再出題</small></button>' +
+        '<button type="button" class="st-rate" data-st-rate="hard"><b>あやしい</b><small>復習へ</small></button>' +
+        '<button type="button" class="st-rate" data-st-rate="good"><b>覚えた</b><small>次へ</small></button>' +
+      "</div>";
+    }
+    html += "</nav>";
+
+    html += '<p class="home-keys">' +
+      (rev ? '<kbd>1</kbd> もう一度　<kbd>2</kbd> あやしい　<kbd>3</kbd> 覚えた' : '<kbd>Space</kbd> 答えを見る　<kbd>H</kbd> ヒント') +
+      (notesKey && rev ? '　<kbd>P</kbd> 音声' : "") +
+      (studySession.history.length ? '　<kbd>←</kbd> 戻る' : "") +
+      '　<kbd>Esc</kbd> 閉じる</p>';
+
+    html += "</article>";
+    $detail.innerHTML = html;
+    renderAt = performance.now();
+    if (dir) $detail.scrollTop = 0;
+
+    var nextWid = studySession.queue[studySession.pos + 1];
+    prefetchStudyNotes(sid, nextWid && wordById[nextWid] ? wordById[nextWid].sid : 0);
+
+    if (rev) {
+      var sc = $detail.querySelector('.sentence-card[data-sid="' + sid + '"]');
+      if (sc) {
+        var enEl = sc.querySelector(".sentence-en");
+        if (enEl && !enEl.querySelector(".wd")) wrapEnglish(enEl);
+      }
+      showNote();
+      syncSayBar(false);
+      if (playing && playing.sid === sid) paintSay(sid, playing.src ? "play" : "load");
+      sayBadges();
+    }
+  }
+
+  function renderStudyDone() {
+    var s = studySession;
+    sayStop();
+    var total = s.wids.length;
+    var g = 0, y = 0, r = 0, weak = [];
+    s.wids.forEach(function (wid) {
+      var f = s.first[wid] || s.results[wid] || "good";
+      if (f === "good") g++; else if (f === "hard") y++; else r++;
+      if (f !== "good" || s.results[wid] !== "good") weak.push(wid);
+    });
+    var pct = total ? Math.round(g / total * 100) : 100;
+    var C = 2 * Math.PI * 50;
+    var lenG = total ? (g / total) * C : C;
+    var lenY = total ? (y / total) * C : 0;
+    var lenR = total ? (r / total) * C : 0;
+    var altMode = s.mode === "en2ja" ? "ja2en" : s.mode === "ja2en" ? "en2ja" : "ja2en";
+
+    // sort summary list: again -> hard -> good
+    var rank = { again: 0, hard: 1, good: 2 };
+    var sorted = s.wids.slice().sort(function (a, b) {
+      return (rank[s.first[a] || "good"] - rank[s.first[b] || "good"]) || (+a - +b);
+    });
+
+    var html = '<article class="detail study-detail">' +
+      '<div class="detail-top">' +
+        '<button class="nav-btn back" data-back title="学習設定に戻る"><span class="sr">学習設定に戻る</span>' + ICON.back + "</button>" +
+        '<div class="st-prog"><span class="st-mode-tag">完了</span><span class="st-bar"><i class="st-bar-fill" style="--sp:1"></i></span><span class="st-prog-num">' + total + " / " + total + "</span></div>" +
+      "</div>" +
+      '<section class="st-done" aria-label="学習結果">' +
+        '<div class="st-done-ring">' +
+          '<svg viewBox="0 0 120 120" aria-hidden="true">' +
+            '<circle class="bg" cx="60" cy="60" r="50"/>' +
+            (lenG > .1 ? '<circle class="arc-g" cx="60" cy="60" r="50" stroke-dasharray="' + lenG.toFixed(1) + " " + C.toFixed(1) + '" stroke-dashoffset="0"/>' : "") +
+            (lenY > .1 ? '<circle class="arc-y" cx="60" cy="60" r="50" stroke-dasharray="' + lenY.toFixed(1) + " " + C.toFixed(1) + '" stroke-dashoffset="' + (-lenG).toFixed(1) + '"/>' : "") +
+            (lenR > .1 ? '<circle class="arc-r" cx="60" cy="60" r="50" stroke-dasharray="' + lenR.toFixed(1) + " " + C.toFixed(1) + '" stroke-dashoffset="' + (-(lenG + lenY)).toFixed(1) + '"/>' : "") +
+          "</svg>" +
+          '<div class="st-done-pct">' + pct + '%<small>一発定着</small></div>' +
+        "</div>" +
+        '<h1 class="st-done-title">' + (pct === 100 ? "完璧です！" : pct >= 80 ? "いいペースです！" : "お疲れさまでした！") + "</h1>" +
+        '<p class="st-done-sub">' + esc(s.label) + " · " + esc(studyModeLabel(s.mode)) + " · " + total.toLocaleString() + " 語</p>" +
+        '<div class="st-done-stats">' +
+          '<div class="st-stat" data-rate="good"><b>' + g + "</b><span>覚えた</span></div>" +
+          '<div class="st-stat" data-rate="hard"><b>' + y + "</b><span>あやしい</span></div>" +
+          '<div class="st-stat" data-rate="again"><b>' + r + "</b><span>もう一度</span></div>" +
+        "</div>" +
+        '<div class="st-done-actions">' +
+          (weak.length
+            ? '<button type="button" class="st-action primary" data-st-retry-weak>' + ICON.cards + "あやしい・もう一度の " + weak.length + " 語を復習</button>"
+            : '<button type="button" class="st-action primary" data-st-flip="' + altMode + '">' + ICON.flip + esc(studyModeLabel(altMode)) + " で同じ範囲に挑戦</button>") +
+          (weak.length
+            ? '<button type="button" class="st-action" data-st-flip="' + altMode + '">' + ICON.flip + esc(studyModeLabel(altMode)) + " で同じ範囲に挑戦</button>"
+            : "") +
+          '<button type="button" class="st-action" data-st-replay>' + ICON.shuffle + "同じ範囲をもう一度</button>" +
+          '<button type="button" class="st-action" data-st-back-setup>範囲を選び直す</button>' +
+        "</div>" +
+      "</section>" +
+      '<h2 class="section-title">学習した単語 ' + total + "</h2>" +
+      '<div class="word-list st-done-list">' + sorted.map(function (wid) {
+        var w = wordById[wid], f = s.first[wid] || "good";
+        var bCls = f === "again" ? "st-badge-r" : f === "hard" ? "st-badge-y" : "st-badge-g";
+        return '<button class="word-item" data-href="#/w/' + w.id + '">' +
+          '<span class="n">' + w.id + "</span>" +
+          '<span><span class="w en">' + esc(w.word) + '</span><span class="m ja">' + esc(w.meaning) + "</span></span>" +
+          '<span class="' + bCls + '">' + esc(RATE_LABELS[f]) + "</span></button>";
+      }).join("") + "</div>" +
+    "</article>";
+
+    $detail.innerHTML = html;
+    $detail.scrollTop = 0;
+  }
+
+  function revealStudyAnswer() {
+    if (!studySession || studySession.revealed || studySession.pos >= studySession.queue.length) return;
+    studySession.revealed = true;
+    saveStudySession();
+    renderStudy("");
+  }
+
+  function rateStudyCard(rate) {
+    if (!studySession || studySession.pos >= studySession.queue.length) return;
+    var wid = studySession.queue[studySession.pos];
+    var entry = {
+      pos: studySession.pos,
+      wid: wid,
+      prevResult: studySession.results[wid] || "",
+      prevFirst: studySession.first[wid] || "",
+      insertedAt: -1
+    };
+    studySession.results[wid] = rate;
+    if (!studySession.first[wid]) studySession.first[wid] = rate;
+    if (studySession.syncColor && RATE_TO_COLOR[rate]) {
+      setColor("w" + wid, RATE_TO_COLOR[rate]);
+    }
+    if (rate === "again") {
+      // bring missed words back 3–4 cards later inside this same session
+      var insertAt = Math.min(studySession.queue.length, studySession.pos + 4);
+      studySession.queue.splice(insertAt, 0, wid);
+      entry.insertedAt = insertAt;
+    }
+    studySession.history.push(entry);
+    studySession.pos++;
+    studySession.revealed = false;
+    studySession.hintStep = 0;
+    saveStudySession();
+    if (state.tab === "study") renderStudySetup();
+    renderStudy("dir-next");
+  }
+
+  function undoStudyCard() {
+    if (!studySession || !studySession.history.length) return;
+    var last = studySession.history.pop();
+    if (last.insertedAt > -1 && studySession.queue[last.insertedAt] === last.wid) {
+      studySession.queue.splice(last.insertedAt, 1);
+    }
+    if (last.prevResult) studySession.results[last.wid] = last.prevResult; else delete studySession.results[last.wid];
+    if (last.prevFirst) studySession.first[last.wid] = last.prevFirst; else delete studySession.first[last.wid];
+    studySession.pos = last.pos;
+    studySession.revealed = true;
+    studySession.hintStep = 0;
+    saveStudySession();
+    if (state.tab === "study") renderStudySetup();
+    renderStudy("dir-prev");
+  }
+
+  function closeWordPeek() {
+    if (!studyPeekEl) return;
+    var el = studyPeekEl;
+    studyPeekEl = null;
+    el.classList.remove("open");
+    setTimeout(function () { el.remove(); }, 320);
+  }
+  function openWordPeek(wid) {
+    var w = wordById[wid];
+    if (!w) return;
+    closeWordPeek();
+    var el = document.createElement("div");
+    el.className = "st-peek";
+    el.innerHTML = '<div class="st-peek-card" role="dialog" aria-modal="true" aria-label="単語のクイック確認">' +
+      '<div class="st-peek-top"><span class="st-peek-id">#' + esc(w.id) + '</span><h3 class="st-peek-word" lang="en">' + esc(w.word) + '</h3><span class="pos-tag">' + esc(posLabel(w.pos)) + "</span></div>" +
+      (LX.words[w.id] && LX.words[w.id].ipa ? '<p class="st-peek-ipa" lang="en">' + esc(LX.words[w.id].ipa) + "</p>" : "") +
+      '<p class="st-peek-meaning">' + esc(w.meaning) + "</p>" +
+      '<div class="st-peek-actions">' +
+        '<button type="button" class="st-peek-btn" data-peek-close>閉じる</button>' +
+        '<button type="button" class="st-peek-btn primary" data-peek-open="' + esc(w.id) + '">詳細・解説を見る</button>' +
+      "</div></div>";
+    document.body.appendChild(el);
+    studyPeekEl = el;
+    requestAnimationFrame(function () { el.classList.add("open"); });
+    el.addEventListener("click", function (e) {
+      if (e.target === el || e.target.closest("[data-peek-close]")) { closeWordPeek(); return; }
+      var op = e.target.closest("[data-peek-open]");
+      if (op) {
+        var id = op.dataset.peekOpen;
+        closeWordPeek();
+        studyReturn = true;
+        go("#/w/" + id);
+      }
+    });
+  }
+
   var mobile = window.matchMedia("(max-width: 860px)");
   function randomSid() { return 1 + Math.floor(Math.random() * SENTENCES.length); }
 
   // ---------- routing ----------
   function route() {
+    closeWordPeek();
+    if (location.hash === "#/study") {
+      if (studySession && studySession.queue.length) {
+        state.current = "study";
+        renderStudy("");
+        document.body.classList.add("show-detail");
+      } else {
+        setTab("study");
+        go("#/");
+      }
+      Array.prototype.forEach.call($results.querySelectorAll(".row"), function (r) { r.removeAttribute("aria-current"); });
+      return;
+    }
     var m = location.hash.match(/^#\/(w|s|t)\/([\w-]+)$/);
     var valid = m && (m[1] === "w" ? wordById[m[2]] : m[1] === "t" ? termById[m[2]] : SENTENCES[+m[2] - 1]);
     if (valid) {
@@ -1722,9 +2457,11 @@
       document.body.classList.add("show-detail");
     } else {
       state.current = null;
+      studyReturn = false;
       // on phones the detail slides away, so keep its content until it is off screen
       if (!mobile.matches || !$detail.firstChild) renderDetail("s", randomSid(), { home: true });
       document.body.classList.remove("show-detail");
+      if (state.tab === "study") renderStudySetup();
     }
     Array.prototype.forEach.call($results.querySelectorAll(".row"), function (r) {
       if (r.dataset.href === "#/" + (state.current ? state.current.replace(/^(\w)/, "$1/") : "")) r.setAttribute("aria-current", "true");
@@ -1801,8 +2538,147 @@
     $results.scrollTop = 0;
   });
 
+  $results.addEventListener("input", function (e) {
+    var r = e.target.closest("[data-st-range]");
+    if (!r) return;
+    var val = Math.round(+r.value);
+    if (studyCfg.scope === "sentences") {
+      if (r.dataset.stRange === "from") studyCfg.sFrom = val; else studyCfg.sTo = val;
+    } else {
+      if (r.dataset.stRange === "from") studyCfg.wFrom = val; else studyCfg.wTo = val;
+    }
+    saveStudyCfg();
+    updateStudySetupLive();
+  });
+
   $results.addEventListener("click", function (e) {
     if (Date.now() < noClickUntil) return;
+    var t;
+    if (e.target.closest("[data-st-quick]") && quickStudyTarget) {
+      var qt = quickStudyTarget;
+      if (qt.kind === "range") {
+        studyCustom = null;
+        studyCfg.scope = qt.scope;
+        if (qt.scope === "sentences") { studyCfg.sFrom = Math.max(1, qt.from); studyCfg.sTo = Math.min(MAX_SID, qt.to); }
+        else { studyCfg.wFrom = Math.max(1, qt.from); studyCfg.wTo = Math.min(MAX_WID, qt.to); }
+        studyCfg.colors = ["n", "r", "y", "g"];
+        studyCfg.pos = "";
+        saveStudyCfg();
+      } else {
+        studyCustom = { label: qt.label, wids: qt.wids };
+        studyCfg.colors = ["n", "r", "y", "g"];
+        studyCfg.pos = "";
+        saveStudyCfg();
+      }
+      setTab("study");
+      return;
+    }
+    if (e.target.closest("[data-st-resume]") && studySession) {
+      studyReturn = false;
+      go("#/study");
+      return;
+    }
+    if (e.target.closest("[data-st-discard]")) {
+      studySession = null;
+      saveStudySession();
+      renderStudySetup();
+      return;
+    }
+    if (e.target.closest("[data-st-custom-clear]")) {
+      studyCustom = null;
+      renderStudySetup();
+      return;
+    }
+    if ((t = e.target.closest("[data-st-mode]"))) {
+      studyCfg.mode = t.dataset.stMode;
+      saveStudyCfg();
+      var segM = t.closest(".st-seg");
+      Array.prototype.forEach.call(segM.querySelectorAll("[data-st-mode]"), function (b, i) {
+        b.setAttribute("aria-checked", String(b === t));
+        if (b === t) segM.style.setProperty("--k", i);
+      });
+      var desc = $results.querySelector("[data-st-mode-desc]");
+      if (desc) desc.textContent = studyModeDesc(studyCfg.mode);
+      return;
+    }
+    if ((t = e.target.closest("[data-st-scope]"))) {
+      studyCfg.scope = t.dataset.stScope;
+      saveStudyCfg();
+      var segS = t.closest(".st-seg"), isS = studyCfg.scope === "sentences";
+      Array.prototype.forEach.call(segS.querySelectorAll("[data-st-scope]"), function (b, i) {
+        b.setAttribute("aria-checked", String(b === t));
+        if (b === t) segS.style.setProperty("--k", i);
+      });
+      var inpF = $results.querySelector('[data-st-range="from"]'), inpT = $results.querySelector('[data-st-range="to"]');
+      if (inpF && inpT) {
+        inpF.max = inpT.max = String(isS ? MAX_SID : MAX_WID);
+        inpF.value = String(isS ? studyCfg.sFrom : studyCfg.wFrom);
+        inpT.value = String(isS ? studyCfg.sTo : studyCfg.wTo);
+      }
+      updateStudySetupLive();
+      return;
+    }
+    if ((t = e.target.closest("[data-st-order]"))) {
+      studyCfg.order = t.dataset.stOrder;
+      saveStudyCfg();
+      var segO = t.closest(".st-seg");
+      Array.prototype.forEach.call(segO.querySelectorAll("[data-st-order]"), function (b, i) {
+        b.setAttribute("aria-checked", String(b === t));
+        if (b === t) segO.style.setProperty("--k", i);
+      });
+      return;
+    }
+    if ((t = e.target.closest("[data-st-preset]"))) {
+      var parts = t.dataset.stPreset.split("-");
+      var f = +parts[0], to = +parts[1];
+      if (studyCfg.scope === "sentences") { studyCfg.sFrom = f; studyCfg.sTo = to; }
+      else { studyCfg.wFrom = f; studyCfg.wTo = to; }
+      saveStudyCfg();
+      var pf = $results.querySelector('[data-st-range="from"]'), pt = $results.querySelector('[data-st-range="to"]');
+      if (pf) pf.value = String(f);
+      if (pt) pt.value = String(to);
+      updateStudySetupLive();
+      return;
+    }
+    if ((t = e.target.closest("[data-st-color]"))) {
+      var on = t.getAttribute("aria-pressed") !== "true";
+      if (!on && studyCfg.colors.length === 1) return;
+      t.setAttribute("aria-pressed", String(on));
+      studyCfg.colors = ST_TINTS.map(function (x) { return x[0]; }).filter(function (k) {
+        var el = $results.querySelector('[data-st-color="' + k + '"]');
+        return el && el.getAttribute("aria-pressed") === "true";
+      });
+      saveStudyCfg();
+      updateStudySetupLive();
+      return;
+    }
+    if ((t = e.target.closest("[data-st-color-quick]"))) {
+      studyCfg.colors = t.dataset.stColorQuick === "weak" ? ["r", "y"] : ["n", "r", "y", "g"];
+      saveStudyCfg();
+      renderStudySetup();
+      return;
+    }
+    if ((t = e.target.closest("[data-st-pos]"))) {
+      studyCfg.pos = t.dataset.stPos;
+      saveStudyCfg();
+      Array.prototype.forEach.call($results.querySelectorAll("[data-st-pos]"), function (b) {
+        b.setAttribute("aria-pressed", String(b === t));
+      });
+      updateStudySetupLive();
+      return;
+    }
+    if ((t = e.target.closest("[data-st-sync]"))) {
+      studyCfg.syncColor = !studyCfg.syncColor;
+      saveStudyCfg();
+      t.setAttribute("aria-pressed", String(studyCfg.syncColor));
+      return;
+    }
+    if (e.target.closest("[data-st-start]")) {
+      var pool = studyPool();
+      if (!pool.ok) return;
+      startStudySession(pool.words.map(function (w) { return w.id; }), studyCfg.mode, pool.label);
+      return;
+    }
     if (e.target.closest("[data-recent-clear]")) {
       recents = [];
       save("duo.recent", "[]");
@@ -2054,6 +2930,7 @@
     var strip = $detail.querySelector(".gauge-strip");
     if (strip) strip.outerHTML = colorStrip();
     if (state.tab === "sentences") renderFilter();
+    if (state.tab === "study") updateStudySetupLive();
   }
 
   var gauge = null; // the open gauge: which block of 20 is shown
@@ -2145,6 +3022,59 @@
       setTimeout(closePops, 260); // let the choice show before the drop closes
       return;
     }
+    // Study Mode interactions
+    if (e.target.closest("[data-st-hint]") && studySession) {
+      var maxStep = studySession.mode === "en2ja" ? 1 : 2;
+      studySession.hintStep = studySession.hintStep >= maxStep ? 0 : studySession.hintStep + 1;
+      saveStudySession();
+      renderStudy("");
+      return;
+    }
+    if (e.target.closest("[data-st-cloze-ja]")) {
+      studyCfg.hideClozeJa = !studyCfg.hideClozeJa;
+      saveStudyCfg();
+      var cc = $detail.querySelector(".st-cloze-card");
+      if (cc) {
+        cc.classList.toggle("hide-cloze-ja", studyCfg.hideClozeJa);
+        var cb = cc.querySelector("[data-st-cloze-ja]");
+        if (cb) cb.setAttribute("aria-pressed", String(studyCfg.hideClozeJa));
+      }
+      return;
+    }
+    if (e.target.closest(".hide-cloze-ja .sentence-ja")) {
+      var hcc = e.target.closest(".st-cloze-card");
+      if (hcc) hcc.classList.remove("hide-cloze-ja");
+      return;
+    }
+    if (e.target.closest("[data-st-reveal]")) { revealStudyAnswer(); return; }
+    if ((t = e.target.closest("[data-st-rate]"))) { rateStudyCard(t.dataset.stRate); return; }
+    if (e.target.closest("[data-st-undo]")) { undoStudyCard(); return; }
+    if (e.target.closest("[data-st-retry-weak]") && studySession) {
+      var weak = studySession.wids.filter(function (wid) {
+        return (studySession.first[wid] || studySession.results[wid]) !== "good" || studySession.results[wid] !== "good";
+      });
+      if (weak.length) startStudySession(weak, studySession.mode, studySession.label + "（復習）");
+      return;
+    }
+    if ((t = e.target.closest("[data-st-flip]")) && studySession) {
+      studyCfg.mode = t.dataset.stFlip;
+      saveStudyCfg();
+      startStudySession(studySession.wids, t.dataset.stFlip, studySession.label);
+      return;
+    }
+    if (e.target.closest("[data-st-replay]") && studySession) {
+      startStudySession(studySession.wids, studySession.mode, studySession.label);
+      return;
+    }
+    if (e.target.closest("[data-st-back-setup]")) {
+      setTab("study");
+      go("#/");
+      return;
+    }
+    if (state.current === "study" && e.target.closest("[data-tap-reveal]") && !e.target.closest("button, a, input")) {
+      revealStudyAnswer();
+      return;
+    }
     if ((t = e.target.closest("[data-sayb]"))) { barToggle(+t.closest(".say-bar").dataset.sid); return; }
     if (e.target.closest(".say-wave")) return;
     if ((t = e.target.closest("[data-say]"))) { if (Date.now() > sayHoldGuard) say(+t.closest(".sentence-card").dataset.sid); return; }
@@ -2173,23 +3103,23 @@
         return;
       }
     }
-    if (e.target.closest(".dock-num, .card-num")) {
+    if (e.target.closest(".dock-num, .card-num") && state.current !== "study") {
       var now = Date.now();
       if (now - lastNumTap < 400) { lastNumTap = 0; openDial(); } else lastNumTap = now;
       return;
     }
-    if ((t = e.target.closest(".hide-ja .ja, .hide-en .en")) && !t.classList.contains("shown")) {
+    if (state.current !== "study" && (t = e.target.closest(".hide-ja .ja, .hide-en .en")) && !t.classList.contains("shown")) {
       t.classList.add("shown");
       return;
     }
     if ((t = e.target.closest("[data-spoiler]")) && !t.classList.contains("shown")) { t.classList.add("shown"); return; }
     // while the sentence is hidden its explanation is blurred too; a tap shows it
-    if ((t = e.target.closest(".note-body")) && !t.classList.contains("shown") && document.body.matches(".hide-en, .hide-ja")) { t.classList.add("shown"); e.preventDefault(); return; }
+    if (state.current !== "study" && (t = e.target.closest(".note-body")) && !t.classList.contains("shown") && document.body.matches(".hide-en, .hide-ja")) { t.classList.add("shown"); e.preventDefault(); return; }
     if ((t = e.target.closest("[data-nt-fold]"))) {
-      ntSentOpen = !ntSentOpen;
-      save("duo.ntSent", ntSentOpen ? "1" : "0");
-      t.parentNode.classList.toggle("closed", !ntSentOpen);
-      t.setAttribute("aria-expanded", ntSentOpen);
+      var open = t.parentNode.classList.contains("closed");
+      if (state.current !== "study") { ntSentOpen = open; save("duo.ntSent", ntSentOpen ? "1" : "0"); }
+      t.parentNode.classList.toggle("closed", !open);
+      t.setAttribute("aria-expanded", open);
       return;
     }
     if ((t = e.target.closest("[data-nt-tab]"))) {
@@ -2208,11 +3138,26 @@
       nb.querySelector("input").focus();
       return;
     }
-    if ((t = e.target.closest(".hl"))) { go("#/w/" + t.dataset.wid); return; }
-    if ((t = e.target.closest("[data-href]"))) { go(t.dataset.href); return; }
+    if ((t = e.target.closest(".hl"))) {
+      if (state.current === "study") {
+        if (t.dataset.wid !== currentStudyWordId()) openWordPeek(t.dataset.wid);
+        return;
+      }
+      go("#/w/" + t.dataset.wid);
+      return;
+    }
+    if ((t = e.target.closest("[data-href]"))) {
+      if (state.current === "study") studyReturn = true;
+      go(t.dataset.href);
+      return;
+    }
     if ((t = e.target.closest("[data-go]"))) { go("#/s/" + t.dataset.go); return; }
     if (e.target.closest("[data-shuffle]")) { renderDetail("s", randomSid(), { home: true, shuffle: true }); return; }
-    if (e.target.closest("[data-back]")) { go("#/"); }
+    if (e.target.closest("[data-back]")) {
+      if (state.current !== "study" && studyReturn) { studyReturn = false; go("#/study"); return; }
+      if (state.current === "study") setTab("study");
+      go("#/");
+    }
   });
 
   // Hovering a word in the list lights up its marker in the sentence
@@ -2690,7 +3635,7 @@
   }
   $detail.addEventListener("touchstart", function (e) {
     swipe = null;
-    if (e.touches.length !== 1 || !state.current || state.current.charAt(0) === "t") return;
+    if (e.touches.length !== 1 || !state.current || state.current.charAt(0) === "t" || state.current === "study") return;
     // the dock swipes like the rest of the page; only while a hidden sentence is being rubbed clear does it keep the finger
     if (e.target.closest('.rail, pre, input, .seek, .gauge, .tint, .dock.reveal, .say-btn, .say-wave, .nw-tab[aria-selected="true"]')) return;
     if ($detail.querySelector(".gauge.open, .tint.open")) return;
@@ -2807,10 +3752,42 @@
   }
 
   document.addEventListener("keydown", function (e) {
+    if (studyPeekEl && e.key === "Escape") { e.preventDefault(); closeWordPeek(); return; }
     var typing = /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName);
     if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === "/") { e.preventDefault(); $q.focus(); $q.select(); return; }
-    if (e.key === "Escape" && state.current) { go("#/"); return; }
+    if (e.key === "/") {
+      e.preventDefault();
+      if (state.tab === "study") setTab("words");
+      $q.focus(); $q.select();
+      return;
+    }
+    if (state.current === "study" && studySession) {
+      if (e.key === "Escape") { setTab("study"); go("#/"); return; }
+      if (studySession.pos < studySession.queue.length) {
+        if (!studySession.revealed && (e.key === " " || e.key === "Enter")) { e.preventDefault(); revealStudyAnswer(); return; }
+        if (!studySession.revealed && (e.key === "h" || e.key === "H")) {
+          e.preventDefault();
+          var maxStep = studySession.mode === "en2ja" ? 1 : 2;
+          studySession.hintStep = studySession.hintStep >= maxStep ? 0 : studySession.hintStep + 1;
+          saveStudySession();
+          renderStudy("");
+          return;
+        }
+        if (studySession.revealed) {
+          if (e.key === "1") { e.preventDefault(); rateStudyCard("again"); return; }
+          if (e.key === "2") { e.preventDefault(); rateStudyCard("hard"); return; }
+          if (e.key === "3") { e.preventDefault(); rateStudyCard("good"); return; }
+          if ((e.key === "p" || e.key === "P") && notesKey && lastSid) { e.preventDefault(); say(lastSid); return; }
+        }
+        if (e.key === "ArrowLeft" && studySession.history.length) { e.preventDefault(); undoStudyCard(); return; }
+      }
+      return;
+    }
+    if (e.key === "Escape" && state.current) {
+      if (studyReturn) { studyReturn = false; go("#/study"); return; }
+      go("#/");
+      return;
+    }
     // a hidden sentence: Space clears the next word, Shift+Space hides one again
     if (e.key === " " && state.current && rv.card && rv.card.isConnected && rv.card.classList.contains("rv")) {
       e.preventDefault();
@@ -2834,7 +3811,7 @@
     syncHideBtn("ja", on);
     Array.prototype.forEach.call(document.querySelectorAll(".ja.shown"), function (el) { el.classList.remove("shown"); });
     save("duo.hideJa", on ? "1" : "0");
-    setupReveal(false);
+    if (state.current !== "study") setupReveal(false);
   }
   function setHideEn(on) {
     document.body.classList.toggle("hide-en", on);
@@ -2842,7 +3819,7 @@
     syncHideBtn("en", on);
     Array.prototype.forEach.call(document.querySelectorAll(".en.shown"), function (el) { el.classList.remove("shown"); });
     save("duo.hideEn", on ? "1" : "0");
-    setupReveal(false);
+    if (state.current !== "study") setupReveal(false);
   }
   $toggleJa.addEventListener("click", function () { setHideJa(!document.body.classList.contains("hide-ja")); });
   $toggleEn.addEventListener("click", function () { setHideEn(!document.body.classList.contains("hide-en")); });
@@ -2876,7 +3853,7 @@
   renderListAnimated();
   // open where the learner left off last time
   var last = load("duo.last");
-  if (!/^#\/(w|s|t)\//.test(location.hash) && last && /^#\/(w|s)\/[\w-]+$/.test(last)) {
+  if (!/^#\/(w|s|t)\/|^#\/study$/.test(location.hash) && last && /^#\/(w|s)\/[\w-]+$/.test(last)) {
     try { history.replaceState(null, "", last); } catch (e) {}
     document.documentElement.classList.add("no-anim");
     requestAnimationFrame(function () { requestAnimationFrame(function () { document.documentElement.classList.remove("no-anim"); }); });

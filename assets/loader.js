@@ -83,7 +83,7 @@
     var old = document.querySelector(".importer");
     if (old) old.remove();
     var s = document.createElement("script");
-    s.src = "assets/app.js?v=3c1104f1b8";
+    s.src = "assets/app.js?v=eb64f4c77a";
     document.body.appendChild(s);
     setupDataButton(pack);
   }
@@ -373,7 +373,8 @@
   // 光は画面に1つだけ置いて使い回すので、どの部品でも同じ効き方になり、部品ごとの見た目とぶつからない。
   var PRESSABLE = ".icon-btn, .nav-btn, .chip, .row, .recent-item, .word-item, .more, .tab, .nw-tab, .syn-btn, .seek-btn, .seek-row, " +
     ".tint-btn, .tint-hide, .hide-btn, .gauge-bar, .gauge-cells button, .nt-fold, .nt-point summary, button.nw-fam, .dial-keys button, " +
-    ".sayp-row button, .say-pp, .sheet-btn, .imp-btn, .wm-seg button, .wm-color, .note-key button, .note-all";
+    ".sayp-row button, .say-pp, .sheet-btn, .imp-btn, .wm-seg button, .wm-color, .note-key button, .note-all, " +
+    ".st-seg button, .st-color, .st-preset, .st-start, .st-resume-btn, .st-rate, .st-reveal-btn, .st-hint-btn, .st-action, .st-quick, .st-toggle, .st-peek-btn";
   var light = null, litRect = null;
   function lightMove(e) {
     light.style.setProperty("--lx", (e.clientX - litRect.left) + "px");
@@ -406,7 +407,7 @@
   // ---------- 選ばれているつまみをつかんで滑らせる（Liquid Glass のしずく） ----------
   // 単語/例文などの切り替えで、選ばれている所を押さえると、つまみが指の下で丸いしずくに縮む。
   // そのまま横に滑らせると指についてきて、離した所の項目に切り替わる。ふつうに押すだけの切り替えは今まで通り。
-  var SEG_THUMB = ".tab-thumb, .nw-thumb, .wm-thumb";
+  var SEG_THUMB = ".tab-thumb, .nw-thumb, .wm-thumb, .st-thumb";
   var held = null, eatClick = false, eatTimer = 0;
   var DROP_AREA = .85; // how much of the pill's area the held drop keeps
   function segPlace(x) {
@@ -456,7 +457,7 @@
   document.addEventListener("pointerdown", function (e) {
     if (e.button || held || !e.target.closest) return;
     var b = e.target.closest("button"), bar = b && b.parentNode;
-    if (!bar || !bar.matches(".tabs, .nw-tabs, .wm-seg") || !b.matches('[aria-selected="true"], [aria-checked="true"]') || b.disabled) return;
+    if (!bar || !bar.matches(".tabs, .nw-tabs, .wm-seg, .st-seg") || !b.matches('[aria-selected="true"], [aria-checked="true"]') || b.disabled) return;
     var thumb = bar.querySelector(SEG_THUMB);
     if (!thumb) return;
     var list = Array.prototype.filter.call(bar.children, function (x) { return x.tagName === "BUTTON" && !x.hidden; });
